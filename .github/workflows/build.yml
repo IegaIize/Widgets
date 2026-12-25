@@ -17,7 +17,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Java 17
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -26,49 +26,72 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install Android SDK packages
+      - name: Install SDK
         run: |
           yes | sdkmanager --licenses || true
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Install Gradle 8.9
+      - name: Install Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Check signing configuration
+      - name: Configure signing
         id: signing
         env:
-          KEYSTORE_BASE64: ${{ secrets.BILLUR_KEYSTORE_BASE64 }}
+          KEYSTORE: ${{ secrets.BILLUR_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.BILLUR_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.BILLUR_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.BILLUR_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && \
-             [ -n "$STORE_PASSWORD" ] && \
-             [ -n "$KEY_ALIAS" ] && \
-             [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/billur-release.jks"
+          if [ -n "$KEYSTORE" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/billur.jks"
             echo "available=true" >> "$GITHUB_OUTPUT"
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build Release APK
-        if: steps.signing.outputs.available == 'true'
+      - name: Build APK
+        id: apk
         env:
-          BILLUR_KEYSTORE_PATH: ${{ runner.temp }}/billur-release.jks
+          BILLUR_KEYSTORE_PATH: ${{ runner.temp }}/billur.jks
           BILLUR_STORE_PASSWORD: ${{ secrets.BILLUR_STORE_PASSWORD }}
           BILLUR_KEY_ALIAS: ${{ secrets.BILLUR_KEY_ALIAS }}
           BILLUR_KEY_PASSWORD: ${{ secrets.BILLUR_KEY_PASSWORD }}
-        run: gradle --no-daemon clean assembleRelease
+          SIGNING_AVAILABLE: ${{ steps.signing.outputs.available }}
+        run: |
+          set +e
+          set -o pipefail
 
-      - name: Build Debug APK
-        if: steps.signing.outputs.available != 'true'
-        run: gradle --no-daemon clean assembleDebug
+          echo "===== BILLUR BUILD START =====" | tee build.log
+          echo "Date: $(date -u)" | tee -a build.log
+          echo "Java:" | tee -a build.log
+          java -version 2>&1 | tee -a build.log
+          echo "Gradle:" | tee -a build.log
+          gradle --version 2>&1 | tee -a build.log
+
+          if [ "$SIGNING_AVAILABLE" = "true" ]; then
+            gradle --no-daemon clean assembleRelease 2>&1 | tee -a build.log
+            RESULT=${PIPESTATUS[0]}
+          else
+            gradle --no-daemon clean assembleDebug 2>&1 | tee -a build.log
+            RESULT=${PIPESTATUS[0]}
+          fi
+
+          echo "===== BUILD EXIT CODE: $RESULT =====" | tee -a build.log
+          exit "$RESULT"
+
+      - name: Upload build.log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Billur-Build-Log
+          path: build.log
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Upload Release APK
-        if: steps.signing.outputs.available == 'true'
+        if: success() && steps.signing.outputs.available == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Billur-Release-APK
@@ -76,7 +99,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Debug APK
-        if: steps.signing.outputs.available != 'true'
+        if: success() && steps.signing.outputs.available != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Billur-Debug-APK
