@@ -22,7 +22,7 @@ jobs:
       - name: Kodu al
         uses: actions/checkout@v7
 
-      - name: Build log başlat ve projeyi kontrol et
+      - name: Build log başlat, zipi aç ve projeyi kontrol et
         shell: bash
         run: |
           set -euo pipefail
@@ -38,10 +38,35 @@ jobs:
           } > "$BUILD_LOG"
           cat "$BUILD_LOG"
 
+          if [ ! -f settings.gradle.kts ]; then
+            ZIP="$(ls billur*.zip 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -z "$ZIP" ]; then
+              echo "::error::Repo kökünde settings.gradle.kts de yok, billur*.zip de yok." | tee -a "$BUILD_LOG"
+              exit 1
+            fi
+            echo "Proje kökte yok, en yeni zip açılıyor: $ZIP" | tee -a "$BUILD_LOG"
+            rm -rf .billur-extract
+            mkdir -p .billur-extract
+            unzip -q -o "$ZIP" -d .billur-extract
+            SETTINGS_PATH="$(find .billur-extract -maxdepth 3 -name settings.gradle.kts | head -n 1)"
+            if [ -z "$SETTINGS_PATH" ]; then
+              echo "::error::$ZIP içinde settings.gradle.kts bulunamadı." | tee -a "$BUILD_LOG"
+              find .billur-extract -type f | sort | head -n 100 | tee -a "$BUILD_LOG"
+              exit 1
+            fi
+            SRC_DIR="$(dirname "$SETTINGS_PATH")"
+            rm -rf "$SRC_DIR/.github"
+            rm -f "$SRC_DIR/build-log.txt"
+            cp -a "$SRC_DIR"/. ./
+            rm -rf .billur-extract
+            echo "Zip açıldı, proje köke çıkarıldı." | tee -a "$BUILD_LOG"
+            echo "===== AÇILDIKTAN SONRA DOSYALAR =====" | tee -a "$BUILD_LOG"
+            find . -path './.git' -prune -o -type f -print | sort | head -n 300 | tee -a "$BUILD_LOG"
+          fi
+
           for file in settings.gradle.kts app/build.gradle.kts keystore/billur-debug.keystore; do
             if [ ! -f "$file" ]; then
               echo "::error::Eksik dosya: $file" | tee -a "$BUILD_LOG"
-              echo "Proje dosyaları repo kökünde olmalı." | tee -a "$BUILD_LOG"
               exit 1
             fi
           done
@@ -61,6 +86,7 @@ jobs:
             sed -i '/import androidx.glance.layout.ContentScale/a import androidx.glance.layout.defaultWeight' "$MAIN"
             echo "Eksik defaultWeight importu eklendi." | tee -a "$BUILD_LOG"
           fi
+          echo "Proje kontrolü tamam." | tee -a "$BUILD_LOG"
 
       - name: JDK 17 kur
         uses: actions/setup-java@v6
@@ -113,7 +139,7 @@ jobs:
       - name: APK'yı artifact olarak yükle
         uses: actions/upload-artifact@v7
         with:
-          name: billur-stage1-fixed2.zip
+          name: billur-stage1-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
