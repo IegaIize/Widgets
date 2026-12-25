@@ -14,32 +14,24 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Initialize Build Log
-        run: |
-          mkdir -p logs
-          echo "===== BILLUR BUILD LOG =====" > logs/build.log
-          date -u >> logs/build.log
-          echo "Runner: $RUNNER_OS" >> logs/build.log
-
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Log Project Structure
-        if: always()
+      - name: Create permanent build log
         run: |
-          {
-            echo "===== PROJECT FILES ====="
-            pwd
-            find . -maxdepth 3 -type f | sort | head -300
-          } 2>&1 | tee -a logs/build.log
+          mkdir -p logs
+          echo "===== BILLUR BUILD =====" > logs/build.log
+          date -u >> logs/build.log
+          echo "Checkout completed" >> logs/build.log
+          find . -maxdepth 4 -type f | sort >> logs/build.log
 
-      - name: Set up Java
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Install Android SDK
@@ -50,39 +42,53 @@ jobs:
             sdkmanager "platforms;android-35" "build-tools;35.0.0"
           } 2>&1 | tee -a logs/build.log
 
-      - name: Set up Gradle
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
       - name: Build APK
-        id: build
         run: |
           set +e
           set -o pipefail
 
           {
-            echo "===== ENVIRONMENT ====="
+            echo "===== JAVA ====="
             java -version
+
+            echo "===== GRADLE ====="
             gradle --version
 
-            echo "===== PROJECT CHECK ====="
-            ls -la
-            find . -maxdepth 3 \( -name settings.gradle -o -name settings.gradle.kts \)
+            echo "===== FIND PROJECT ====="
 
-            echo "===== APK BUILD START ====="
+            SETTINGS=$(find . -type f \( \
+              -name settings.gradle \
+              -o -name settings.gradle.kts \
+              \) -not -path '*/.gradle/*' | head -n 1)
 
-            if [ -f settings.gradle ] || [ -f settings.gradle.kts ]; then
-              gradle --no-daemon clean assembleDebug
-            else
-              echo "ERROR: Gradle settings file not found in project root."
+            if [ -z "$SETTINGS" ]; then
+              echo "ERROR: settings.gradle NOT FOUND"
+              echo "PROJECT STRUCTURE:"
+              find . -maxdepth 6 -type f | sort
               exit 1
             fi
+
+            PROJECT_DIR=$(dirname "$SETTINGS")
+
+            echo "SETTINGS: $SETTINGS"
+            echo "PROJECT: $PROJECT_DIR"
+
+            echo "===== BUILD START ====="
+
+            gradle -p "$PROJECT_DIR" --no-daemon clean assembleDebug
+
+            echo "===== BUILD FINISHED ====="
 
           } 2>&1 | tee -a logs/build.log
 
           RESULT=${PIPESTATUS[0]}
-          echo "BUILD_EXIT_CODE=$RESULT" | tee -a logs/build.log
+
+          echo "EXIT CODE: $RESULT" | tee -a logs/build.log
           exit "$RESULT"
 
       - name: Upload Build Log
@@ -99,5 +105,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Billur-Debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: '**/build/outputs/apk/debug/*.apk'
           if-no-files-found: error
+          retention-days: 30
