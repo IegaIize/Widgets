@@ -20,66 +20,98 @@ jobs:
       - name: Initialize Log
         run: |
           mkdir -p logs
-          echo "===== BILLUR BUILD =====" > logs/build.log
-          date -u >> logs/build.log
+          echo "BILLUR BUILD STARTED" > logs/build.log
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install SDK
+      - name: Build and Diagnose
+        shell: bash
         run: |
-          set -o pipefail
-          {
-            yes | sdkmanager --licenses || true
-            sdkmanager "platforms;android-35" "build-tools;35.0.0"
-          } 2>&1 | tee -a logs/build.log
+          set -Eeuo pipefail
+          exec > >(tee -a logs/build.log) 2>&1
+          trap 'code=$?; echo "ERROR at line $LINENO - exit $code"; exit $code' ERR
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
+          echo "===== SYSTEM ====="
+          date -u
+          pwd
+          java -version
+          uname -a
 
-      - name: Extract Project ZIP
-        run: |
-          set -e
-          ZIP=$(find . -maxdepth 2 -name "Billur-Stage1.zip" | head -n 1)
+          echo "===== ANDROID SDK ====="
 
-          if [ -z "$ZIP" ]; then
-            echo "ERROR: Billur ZIP not found" | tee -a logs/build.log
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+
+          SDKMANAGER=$(find "$SDK_ROOT" -name sdkmanager -type f | head -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: SDKMANAGER NOT FOUND"
             exit 1
           fi
+
+          echo "SDKMANAGER: $SDKMANAGER"
+
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+
+          echo "===== GRADLE INSTALL ====="
+
+          cd "$RUNNER_TEMP"
+          curl -fL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o gradle.zip
+          unzip -q -o gradle.zip
+          export PATH="$RUNNER_TEMP/gradle-8.9/bin:$PATH"
+
+          gradle --version
+
+          echo "===== ZIP SEARCH ====="
+
+          cd "$GITHUB_WORKSPACE"
+
+          ZIP=$(find . -maxdepth 3 -name "Billur-Stage1.zip" -type f | head -n 1)
+
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: Billur-Stage1.zip NOT FOUND"
+            find . -maxdepth 4 -type f
+            exit 1
+          fi
+
+          echo "ZIP: $ZIP"
 
           mkdir -p project
           unzip -oq "$ZIP" -d project
 
-          echo "===== EXTRACTED FILES =====" | tee -a logs/build.log
-          find project -maxdepth 4 -type f | sort | tee -a logs/build.log
+          echo "===== PROJECT SEARCH ====="
 
-          test -f project/settings.gradle.kts
+          SETTINGS=$(find project -type f \( \
+            -name settings.gradle \
+            -o -name settings.gradle.kts \
+          \) | head -n 1)
 
-      - name: Build APK
-        run: |
-          set +e
-          set -o pipefail
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: settings.gradle NOT FOUND"
+            find project -maxdepth 6 -type f
+            exit 1
+          fi
 
-          {
-            echo "===== BUILD START ====="
-            java -version
-            gradle --version
+          PROJECT_DIR=$(dirname "$SETTINGS")
+          echo "PROJECT: $PROJECT_DIR"
 
-            gradle -p project --no-daemon clean assembleDebug
+          echo "===== APK BUILD ====="
 
-          } 2>&1 | tee -a logs/build.log
+          gradle -p "$PROJECT_DIR" --no-daemon clean assembleDebug
 
-          RESULT=${PIPESTATUS[0]}
-          echo "BUILD EXIT CODE: $RESULT" | tee -a logs/build.log
-          exit "$RESULT"
+          echo "===== APK SEARCH ====="
+
+          APK=$(find "$PROJECT_DIR" -path "*/outputs/apk/debug/*.apk" -type f | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: APK NOT GENERATED"
+            exit 1
+          fi
+
+          cp "$APK" "$GITHUB_WORKSPACE/logs/Billur-debug.apk"
+
+          echo "===== BUILD SUCCESS ====="
+          ls -lh "$GITHUB_WORKSPACE/logs/Billur-debug.apk"
 
       - name: Upload Build Log
         if: always()
@@ -95,5 +127,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Billur-Debug-APK
-          path: project/app/build/outputs/apk/debug/*.apk
+          path: logs/Billur-debug.apk
           if-no-files-found: error
