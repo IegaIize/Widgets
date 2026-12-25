@@ -11,6 +11,9 @@ concurrency:
   group: billur-apk-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  BUILD_LOG: build-log.txt
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -19,20 +22,45 @@ jobs:
       - name: Kodu al
         uses: actions/checkout@v7
 
-      - name: Proje kökünü ve çift dosyayı kontrol et
+      - name: Build log başlat ve projeyi kontrol et
         shell: bash
         run: |
           set -euo pipefail
-          test -f settings.gradle.kts
-          test -f app/build.gradle.kts
-          test -f keystore/billur-debug.keystore
+          {
+            echo "===== BILLUR BUILD LOG ====="
+            echo "Tarih (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')"
+            echo "Commit: ${{ github.sha }}"
+            echo "Ref: ${{ github.ref }}"
+            echo
+            echo "===== REPO DOSYALARI ====="
+            find . -path './.git' -prune -o -type f -print | sort | head -n 300
+            echo
+          } > "$BUILD_LOG"
+          cat "$BUILD_LOG"
+
+          for file in settings.gradle.kts app/build.gradle.kts keystore/billur-debug.keystore; do
+            if [ ! -f "$file" ]; then
+              echo "::error::Eksik dosya: $file" | tee -a "$BUILD_LOG"
+              echo "Proje dosyaları repo kökünde olmalı." | tee -a "$BUILD_LOG"
+              exit 1
+            fi
+          done
+
           MAIN="app/src/main/java/com/billur/app/widget/BillurWidget.kt"
-          DUP="app/src/main/java/com/billur/app/widget/BillurWidget_1.kt"
-          if [ -f "$DUP" ]; then
-            echo "Çift widget dosyası bulundu, doğru sürüm korunuyor."
-            mv "$DUP" "$MAIN"
+          shopt -s nullglob
+          for dup in app/src/main/java/com/billur/app/widget/BillurWidget_*.kt; do
+            echo "Çift widget dosyası bulundu: $dup" | tee -a "$BUILD_LOG"
+            if grep -q "import androidx.glance.layout.defaultWeight" "$dup"; then
+              cp "$dup" "$MAIN"
+              echo "Doğru sürüm BillurWidget.kt olarak korundu." | tee -a "$BUILD_LOG"
+            fi
+            rm "$dup"
+          done
+
+          if ! grep -q "import androidx.glance.layout.defaultWeight" "$MAIN"; then
+            sed -i '/import androidx.glance.layout.ContentScale/a import androidx.glance.layout.defaultWeight' "$MAIN"
+            echo "Eksik defaultWeight importu eklendi." | tee -a "$BUILD_LOG"
           fi
-          ls -la
 
       - name: JDK 17 kur
         uses: actions/setup-java@v6
@@ -50,11 +78,37 @@ jobs:
         with:
           packages: "platform-tools platforms;android-36 build-tools;36.0.0"
 
+      - name: Sürümleri loga yaz
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo
+            echo "===== SÜRÜMLER ====="
+            java -version
+            echo
+            gradle --version
+            echo "ANDROID_HOME=${ANDROID_HOME:-}"
+            echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-}"
+            ls "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/platforms" || true
+            ls "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" || true
+            echo
+          } >> "$BUILD_LOG" 2>&1
+          tail -n 80 "$BUILD_LOG"
+
       - name: Varyant kataloğunu say
-        run: gradle :app:verifyVariantCatalog --no-daemon
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "===== VARYANT KATALOĞU =====" | tee -a "$BUILD_LOG"
+          gradle :app:verifyVariantCatalog --no-daemon --console=plain --stacktrace 2>&1 | tee -a "$BUILD_LOG"
 
       - name: APK derle
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "===== APK DERLEME =====" | tee -a "$BUILD_LOG"
+          gradle :app:assembleDebug --no-daemon --console=plain --stacktrace 2>&1 | tee -a "$BUILD_LOG"
 
       - name: APK'yı artifact olarak yükle
         uses: actions/upload-artifact@v7
@@ -62,3 +116,50 @@ jobs:
           name: billur-stage1-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Build log özetini Summary ekranına yaz
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          {
+            echo "## Billur build log"
+            echo
+            echo "Job durumu: **${{ job.status }}**"
+            echo
+            if [ -f "$BUILD_LOG" ]; then
+              echo "### Yakalanan hata satırları"
+              echo
+              echo '```text'
+              ERRORS="$(grep -E '^e: |error:|FAILED|What went wrong|Execution failed|Caused by:|Could not|Unresolved reference|Redeclaration|SDK location not found|Failed to find|Manifest merger failed|AAPT|Android resource linking failed' "$BUILD_LOG" | tail -n 120)"
+              if [ -n "$ERRORS" ]; then
+                printf '%s\n' "$ERRORS" | sed 's/```/`` `/g'
+              else
+                echo "Belirgin hata satırı yakalanamadı. Aşağıdaki son satırlara bak."
+              fi
+              echo '```'
+              echo
+              echo "### Logun son 200 satırı"
+              echo
+              echo '```text'
+              tail -n 200 "$BUILD_LOG" | sed 's/```/`` `/g'
+              echo '```'
+              echo
+              echo "Tam log için Artifacts kısmından **billur-build-log** indir."
+            else
+              echo "build-log.txt oluşmadı. Hata checkout veya ilk kurulum adımında olmuş olabilir."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build log artifact olarak yükle
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: billur-build-log
+          path: |
+            build-log.txt
+            app/build/reports/**
+            app/build/outputs/logs/**
+            build/reports/**
+          if-no-files-found: ignore
+          retention-days: 14
