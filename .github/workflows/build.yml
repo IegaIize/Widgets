@@ -14,8 +14,24 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Initialize Build Log
+        run: |
+          mkdir -p logs
+          echo "===== BILLUR BUILD LOG =====" > logs/build.log
+          date -u >> logs/build.log
+          echo "Runner: $RUNNER_OS" >> logs/build.log
+
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Log Project Structure
+        if: always()
+        run: |
+          {
+            echo "===== PROJECT FILES ====="
+            pwd
+            find . -maxdepth 3 -type f | sort | head -300
+          } 2>&1 | tee -a logs/build.log
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -26,80 +42,60 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install SDK
+      - name: Install Android SDK
         run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          set -o pipefail
+          {
+            yes | sdkmanager --licenses || true
+            sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          } 2>&1 | tee -a logs/build.log
 
-      - name: Install Gradle
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Configure signing
-        id: signing
-        env:
-          KEYSTORE: ${{ secrets.BILLUR_KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.BILLUR_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.BILLUR_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.BILLUR_KEY_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/billur.jks"
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Build APK
-        id: apk
-        env:
-          BILLUR_KEYSTORE_PATH: ${{ runner.temp }}/billur.jks
-          BILLUR_STORE_PASSWORD: ${{ secrets.BILLUR_STORE_PASSWORD }}
-          BILLUR_KEY_ALIAS: ${{ secrets.BILLUR_KEY_ALIAS }}
-          BILLUR_KEY_PASSWORD: ${{ secrets.BILLUR_KEY_PASSWORD }}
-          SIGNING_AVAILABLE: ${{ steps.signing.outputs.available }}
+        id: build
         run: |
           set +e
           set -o pipefail
 
-          echo "===== BILLUR BUILD START =====" | tee build.log
-          echo "Date: $(date -u)" | tee -a build.log
-          echo "Java:" | tee -a build.log
-          java -version 2>&1 | tee -a build.log
-          echo "Gradle:" | tee -a build.log
-          gradle --version 2>&1 | tee -a build.log
+          {
+            echo "===== ENVIRONMENT ====="
+            java -version
+            gradle --version
 
-          if [ "$SIGNING_AVAILABLE" = "true" ]; then
-            gradle --no-daemon clean assembleRelease 2>&1 | tee -a build.log
-            RESULT=${PIPESTATUS[0]}
-          else
-            gradle --no-daemon clean assembleDebug 2>&1 | tee -a build.log
-            RESULT=${PIPESTATUS[0]}
-          fi
+            echo "===== PROJECT CHECK ====="
+            ls -la
+            find . -maxdepth 3 \( -name settings.gradle -o -name settings.gradle.kts \)
 
-          echo "===== BUILD EXIT CODE: $RESULT =====" | tee -a build.log
+            echo "===== APK BUILD START ====="
+
+            if [ -f settings.gradle ] || [ -f settings.gradle.kts ]; then
+              gradle --no-daemon clean assembleDebug
+            else
+              echo "ERROR: Gradle settings file not found in project root."
+              exit 1
+            fi
+
+          } 2>&1 | tee -a logs/build.log
+
+          RESULT=${PIPESTATUS[0]}
+          echo "BUILD_EXIT_CODE=$RESULT" | tee -a logs/build.log
           exit "$RESULT"
 
-      - name: Upload build.log
+      - name: Upload Build Log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Billur-Build-Log
-          path: build.log
-          if-no-files-found: warn
+          path: logs/build.log
+          if-no-files-found: error
           retention-days: 30
 
-      - name: Upload Release APK
-        if: success() && steps.signing.outputs.available == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: Billur-Release-APK
-          path: app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
-
-      - name: Upload Debug APK
-        if: success() && steps.signing.outputs.available != 'true'
+      - name: Upload APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: Billur-Debug-APK
