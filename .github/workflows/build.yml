@@ -1,9 +1,7 @@
-
-name: Billur APK Build
+name: Billur APK
 
 on:
   push:
-    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -13,90 +11,37 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Kodu al
         uses: actions/checkout@v4
 
-      - name: Initialize build log
-        shell: bash
-        run: |
-          mkdir -p logs
-          {
-            echo "===== BILLUR BUILD ====="
-            date -u
-            echo "Workspace: $GITHUB_WORKSPACE"
-          } | tee logs/build.log
-
-      - name: Set up JDK 17
+      - name: JDK 17 kur
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Verify Java
-        shell: bash
-        run: |
-          {
-            echo "===== JAVA ====="
-            java -version
-            echo "JAVA_HOME=$JAVA_HOME"
-          } 2>&1 | tee -a logs/build.log
-          java -version 2>&1 | grep -q '17\.' || {
-            echo 'ERROR: JDK 17 was not selected' | tee -a logs/build.log
-            exit 1
-          }
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
-        shell: bash
-        run: |
-          set -o pipefail
-          {
-            yes | sdkmanager --licenses >/dev/null || true
-            sdkmanager "platforms;android-35" "build-tools;35.0.0"
-          } 2>&1 | tee -a logs/build.log
-
-      - name: Set up Gradle 8.9
+      - name: Gradle 8.13 kur
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: "8.13"
 
-      - name: Build APK and capture full log
-        shell: bash
+      - name: Android SDK kur
+        uses: android-actions/setup-android@v3
+
+      - name: SDK paketlerini kur
         run: |
-          set +e
-          set -o pipefail
-          {
-            echo "===== GRADLE ====="
-            gradle --version
-            echo "===== PROJECT FILES ====="
-            find . -maxdepth 4 -type f \
-              ! -path './.git/*' ! -path './logs/*' | sort
-            echo "===== BUILD ====="
-            gradle --no-daemon --stacktrace \
-              -Dorg.gradle.java.home="$JAVA_HOME" clean assembleDebug
-            RESULT=$?
-            echo "BUILD_EXIT_CODE=$RESULT"
-            exit "$RESULT"
-          } 2>&1 | tee -a logs/build.log
-          RESULT=${PIPESTATUS[0]}
-          exit "$RESULT"
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Upload build log
-        if: always()
+      - name: Varyant kataloğunu say
+        run: gradle :app:verifyVariantCatalog --no-daemon
+
+      - name: APK derle
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: APK'yı artifact olarak yükle
         uses: actions/upload-artifact@v4
         with:
-          name: Billur-Build-Log
-          path: logs/build.log
-          if-no-files-found: warn
-          retention-days: 30
-
-      - name: Upload debug APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Billur-Debug-APK
+          name: billur-stage1-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 30
