@@ -17,13 +17,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Create permanent build log
+      - name: Initialize Log
         run: |
           mkdir -p logs
           echo "===== BILLUR BUILD =====" > logs/build.log
           date -u >> logs/build.log
-          echo "Checkout completed" >> logs/build.log
-          find . -maxdepth 4 -type f | sort >> logs/build.log
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -34,7 +32,7 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install Android SDK
+      - name: Install SDK
         run: |
           set -o pipefail
           {
@@ -47,48 +45,40 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Extract Project ZIP
+        run: |
+          set -e
+          ZIP=$(find . -maxdepth 2 -name "Billur-Stage1.zip" | head -n 1)
+
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: Billur ZIP not found" | tee -a logs/build.log
+            exit 1
+          fi
+
+          mkdir -p project
+          unzip -oq "$ZIP" -d project
+
+          echo "===== EXTRACTED FILES =====" | tee -a logs/build.log
+          find project -maxdepth 4 -type f | sort | tee -a logs/build.log
+
+          test -f project/settings.gradle.kts
+
       - name: Build APK
         run: |
           set +e
           set -o pipefail
 
           {
-            echo "===== JAVA ====="
+            echo "===== BUILD START ====="
             java -version
-
-            echo "===== GRADLE ====="
             gradle --version
 
-            echo "===== FIND PROJECT ====="
-
-            SETTINGS=$(find . -type f \( \
-              -name settings.gradle \
-              -o -name settings.gradle.kts \
-              \) -not -path '*/.gradle/*' | head -n 1)
-
-            if [ -z "$SETTINGS" ]; then
-              echo "ERROR: settings.gradle NOT FOUND"
-              echo "PROJECT STRUCTURE:"
-              find . -maxdepth 6 -type f | sort
-              exit 1
-            fi
-
-            PROJECT_DIR=$(dirname "$SETTINGS")
-
-            echo "SETTINGS: $SETTINGS"
-            echo "PROJECT: $PROJECT_DIR"
-
-            echo "===== BUILD START ====="
-
-            gradle -p "$PROJECT_DIR" --no-daemon clean assembleDebug
-
-            echo "===== BUILD FINISHED ====="
+            gradle -p project --no-daemon clean assembleDebug
 
           } 2>&1 | tee -a logs/build.log
 
           RESULT=${PIPESTATUS[0]}
-
-          echo "EXIT CODE: $RESULT" | tee -a logs/build.log
+          echo "BUILD EXIT CODE: $RESULT" | tee -a logs/build.log
           exit "$RESULT"
 
       - name: Upload Build Log
@@ -105,6 +95,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Billur-Debug-APK
-          path: '**/build/outputs/apk/debug/*.apk'
+          path: project/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 30
